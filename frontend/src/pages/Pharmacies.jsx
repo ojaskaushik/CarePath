@@ -40,6 +40,7 @@ export default function Pharmacies() {
   const [state, setState] = useState({ status: "initial" });
   const active = useRef(null);
   const generation = useRef(0);
+  const resultsRef = useRef(null);
 
   useEffect(() => () => {
     generation.current += 1;
@@ -52,7 +53,10 @@ export default function Pharmacies() {
     setState({ status: "initial" });
   };
 
-  const search = async (query, selected = null) => {
+  const search = async (query, selected = null, focusResults = false) => {
+    // Candidate/retry controls disappear while loading. Focus a persistent
+    // region only for those actions; later responses never move focus.
+    if (focusResults) resultsRef.current?.focus();
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
@@ -76,7 +80,7 @@ export default function Pharmacies() {
       setState({ status: "results", location, pharmacies: data.pharmacies });
     } catch (error) {
       if (version !== generation.current || error.name === "AbortError") return;
-      setState({ status: "error", message: error.message, query, selected: error.status === 410 ? null : selected });
+      setState({ status: "error", message: error.message, invalidInput: error.invalidLocation, query, selected: error.status === 410 ? null : selected });
     }
   };
 
@@ -102,9 +106,20 @@ export default function Pharmacies() {
             10 km of a city or postal-code centre, with up to 20 results.
           </p>
 
-          <PharmacySearch onSearch={search} onEdit={cancel} loading={state.status === "loading"} />
+          <PharmacySearch
+            onSearch={search}
+            onEdit={cancel}
+            loading={state.status === "loading"}
+            inputError={state.status === "error" && state.invalidInput ? state.message : ""}
+          />
 
-          <div className="care-pharmacies-search-result" aria-busy={state.status === "loading"}>
+          <div
+            ref={resultsRef}
+            role="region"
+            aria-label="Pharmacy search results"
+            tabIndex={-1}
+            className="care-pharmacies-search-result"
+          >
             <p role="status">
               {state.status === "initial" && "Enter a Canadian city or full postal code to begin. Searches are sent to public OpenStreetMap services; do not enter a home address or personal information."}
               {state.status === "loading" && "Searching for pharmacies…"}
@@ -112,43 +127,45 @@ export default function Pharmacies() {
               {state.status === "candidates" && "Several locations match. Choose your location below."}
               {state.status === "results" && `${state.pharmacies.length} pharmacies found near ${state.location.display_name}.`}
             </p>
-            {state.status === "candidates" && (
-              <section aria-labelledby="pharmacy-candidates-heading">
-                <h2 id="pharmacy-candidates-heading">Choose a location</h2>
-                <ul className="care-pharmacy-candidates">
-                  {state.locations.map((location) => (
-                    <li key={location.id}>
-                      <button type="button" onClick={() => search(state.query, location)}>{location.display_name}</button>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-            {state.status === "error" && (
-              <>
-                <p role="alert" className="care-pharmacy-error">{state.message}</p>
-                <button className="care-pharmacy-search-button" type="button" onClick={() => search(state.query, state.selected)}>Try again</button>
-              </>
-            )}
-            {state.status === "results" && (
-              <section aria-labelledby="pharmacy-results-heading">
-                <h2 id="pharmacy-results-heading">Pharmacy results</h2>
-                <p>Approximate straight-line distances from the selected location. Map centres may not be entrances.</p>
-                {!state.pharmacies.length && <p>No pharmacies found within 10 km. Try a nearby city or another postal code.</p>}
-                <div className="care-pharmacy-results-grid">
-                  {state.pharmacies.map((pharmacy) => (
-                    <article className="care-pharmacy-result-card" key={pharmacy.id}>
-                      <h3>{pharmacy.name || "Name unavailable"}</h3>
-                      {pharmacy.address && <p>{pharmacy.address}</p>}
-                      <p>{(pharmacy.distance_m / 1000).toFixed(1)} km away (approximate)</p>
-                      {pharmacy.phone && <p>Phone: {pharmacy.phone}</p>}
-                      {pharmacy.opening_hours && <p>Opening hours (as listed): {pharmacy.opening_hours}</p>}
-                      <a href={pharmacy.directions_url} target="_blank" rel="noopener noreferrer" aria-label={`Directions to ${pharmacy.name || "unnamed pharmacy"} (opens in a new tab)`}>Directions (new tab)</a>
-                    </article>
-                  ))}
-                </div>
-              </section>
-            )}
+            <div aria-busy={state.status === "loading"}>
+              {state.status === "candidates" && (
+                <section aria-labelledby="pharmacy-candidates-heading">
+                  <h2 id="pharmacy-candidates-heading">Choose a location</h2>
+                  <ul className="care-pharmacy-candidates">
+                    {state.locations.map((location) => (
+                      <li key={location.id}>
+                        <button type="button" onClick={() => search(state.query, location, true)}>{location.display_name}</button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {state.status === "error" && (
+                <>
+                  {!state.invalidInput && <p role="alert" className="care-pharmacy-error">{state.message}</p>}
+                  <button className="care-pharmacy-search-button" type="button" onClick={() => search(state.query, state.selected, true)}>Try again</button>
+                </>
+              )}
+              {state.status === "results" && (
+                <section aria-labelledby="pharmacy-results-heading">
+                  <h2 id="pharmacy-results-heading">Pharmacy results</h2>
+                  <p>Approximate straight-line distances from the selected location. Map centres may not be entrances.</p>
+                  {!state.pharmacies.length && <p>No pharmacies found within 10 km. Try a nearby city or another postal code.</p>}
+                  <div className="care-pharmacy-results-grid">
+                    {state.pharmacies.map((pharmacy) => (
+                      <article className="care-pharmacy-result-card" key={pharmacy.id}>
+                        <h3>{pharmacy.name || "Name unavailable"}</h3>
+                        {pharmacy.address && <p>{pharmacy.address}</p>}
+                        <p>{(pharmacy.distance_m / 1000).toFixed(1)} km away (approximate)</p>
+                        {pharmacy.phone && <p>Phone: {pharmacy.phone}</p>}
+                        {pharmacy.opening_hours && <p>Opening hours (as listed): {pharmacy.opening_hours}</p>}
+                        <a href={pharmacy.directions_url} target="_blank" rel="noopener noreferrer" aria-label={`Directions to ${pharmacy.name || "unnamed pharmacy"} (opens in a new tab)`}>Directions (new tab)</a>
+                      </article>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
           </div>
           <p className="care-pharmacy-attribution">
             Data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors (new tab)</a>.
