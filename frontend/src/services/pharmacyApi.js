@@ -16,7 +16,9 @@ async function post(path, body, signal) {
   }
   if (!response.ok) {
     const messages = {
-      422: "Enter a Canadian city, optionally followed by province, or a full postal code.",
+      422: path === "locations"
+        ? "Enter a Canadian city, optionally followed by province, or a full postal code."
+        : "Search settings are invalid. Please start a new location search.",
       410: "Your location selection expired. Search for your location again.",
       429: "Search rate limit reached. Please wait before trying again.",
       502: "The location provider could not complete your search. Please try again later.",
@@ -25,6 +27,7 @@ async function post(path, body, signal) {
     };
     const error = new Error(messages[response.status] || "Unable to complete your search. Please try again later.");
     error.status = response.status;
+    error.invalidLocation = path === "locations" && response.status === 422;
     const retryAfter = response.headers.get("Retry-After");
     if (/^\d+$/.test(retryAfter)) error.message += ` Wait at least ${retryAfter} seconds.`;
     throw error;

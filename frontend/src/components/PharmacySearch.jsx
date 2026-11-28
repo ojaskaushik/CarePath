@@ -2,9 +2,10 @@ import { useState } from "react";
 import { MapPin, Search, Navigation } from "lucide-react";
 import "../styles/pharmacies.css";
 
-export default function PharmacySearch({ onSearch, onEdit, loading = false }) {
+export default function PharmacySearch({ onSearch, onEdit, loading = false, inputError = "" }) {
   const [location, setLocation] = useState("");
   const [error, setError] = useState("");
+  const displayedError = error || inputError;
 
   const handleSubmit = (event) => {
     event.preventDefault();
@@ -53,8 +54,8 @@ export default function PharmacySearch({ onSearch, onEdit, loading = false }) {
               }}
               placeholder="Enter a city or postal code"
               maxLength={120}
-              aria-invalid={Boolean(error)}
-              aria-describedby={error ? "pharmacy-input-error" : "pharmacy-search-note"}
+              aria-invalid={Boolean(displayedError)}
+              aria-describedby={displayedError ? "pharmacy-input-error" : "pharmacy-search-note"}
               className="care-pharmacy-input"
             />
           </div>
@@ -70,9 +71,9 @@ export default function PharmacySearch({ onSearch, onEdit, loading = false }) {
         </div>
       </form>
 
-      {error && (
+      {displayedError && (
         <p id="pharmacy-input-error" role="alert" className="care-pharmacy-error">
-          {error}
+          {displayedError}
         </p>
       )}
 
