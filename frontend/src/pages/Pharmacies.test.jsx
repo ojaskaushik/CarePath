@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import Pharmacies from "./Pharmacies";
 import Features from "../components/Features";
+import { readFileSync } from "node:fs";
 import { API_BASE_URL } from "../services/apiConfig";
 
 const toronto = { id: "a".repeat(32), display_name: "Toronto, Ontario, Canada" };
@@ -183,4 +184,140 @@ it("ignores an older request failure after newer results arrive", async () => {
   await act(async () => reject(new TypeError("Old request failed")));
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByRole("status").textContent).toContain(ottawa.display_name);
+});
+
+it("announces loading outside the busy results region, then announces results once", async () => {
+  const pending = deferred(); fetchMock.mockReturnValueOnce(pending.promise);
+  const { input } = setup(); submit(input);
+  const status = screen.getByRole("status");
+  const region = screen.getByRole("region", { name: "Pharmacy search results" });
+  expect(status.textContent).toBe("Searching for pharmacies…");
+  expect(status.closest('[aria-busy="true"]')).toBeNull();
+  expect(region.querySelector("[aria-busy]").getAttribute("aria-busy")).toBe("true");
+  fetchMock.mockResolvedValueOnce(reply({ pharmacies: [pharmacy] }));
+  await act(async () => pending.resolve(reply({ locations: [toronto] })));
+  await screen.findByRole("heading", { name: pharmacy.name });
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+  expect(status.textContent).toContain("1 pharmacies found");
+  expect(region.querySelector("[aria-busy]").getAttribute("aria-busy")).toBe("false");
+});
+
+it.each(["success", "error"])("keeps candidate-selection focus on a stable region through %s", async (outcome) => {
+  const pending = deferred();
+  fetchMock.mockResolvedValueOnce(reply({ locations: [toronto, ottawa] })).mockReturnValueOnce(pending.promise);
+  const { input } = setup(); submit(input);
+  const choice = await screen.findByRole("button", { name: ottawa.display_name });
+  choice.focus(); fireEvent.click(choice);
+  const region = screen.getByRole("region", { name: "Pharmacy search results" });
+  expect(document.activeElement).toBe(region);
+  expect(screen.queryByRole("button", { name: ottawa.display_name })).toBeNull();
+  await act(async () => pending.resolve(outcome === "success" ? reply({ pharmacies: [pharmacy] }) : reply({}, 503)));
+  expect(document.activeElement).toBe(region);
+  if (outcome === "error") {
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByRole("status").textContent).toBe("");
+  } else {
+    expect(screen.getByRole("heading", { name: pharmacy.name })).toBeTruthy();
+  }
+});
+
+it("does not move focus on a normal search or when a user moves away during loading", async () => {
+  const pending = deferred(); fetchMock.mockReturnValueOnce(pending.promise);
+  const { input } = setup(); input.focus(); submit(input);
+  expect(document.activeElement).toBe(input);
+  fetchMock.mockResolvedValueOnce(reply({ pharmacies: [pharmacy] }));
+  const attribution = screen.getByRole("link", { name: /OpenStreetMap contributors/ });
+  attribution.focus();
+  await act(async () => pending.resolve(reply({ locations: [toronto] })));
+  await screen.findByRole("heading", { name: pharmacy.name });
+  expect(document.activeElement).toBe(attribution);
+});
+
+it("does not reclaim focus after candidate selection if the user returns to the input", async () => {
+  const pending = deferred();
+  fetchMock.mockResolvedValueOnce(reply({ locations: [toronto, ottawa] })).mockReturnValueOnce(pending.promise);
+  const { input } = setup(); submit(input);
+  const choice = await screen.findByRole("button", { name: ottawa.display_name });
+  choice.focus(); fireEvent.click(choice);
+  input.focus();
+  await act(async () => pending.resolve(reply({ pharmacies: [pharmacy] })));
+  expect(document.activeElement).toBe(input);
+});
+
+it("preserves meaningful focus when retry disappears", async () => {
+  const pending = deferred();
+  fetchMock.mockResolvedValueOnce(reply({}, 503)).mockReturnValueOnce(pending.promise);
+  const { input } = setup(); submit(input);
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  retry.focus(); fireEvent.click(retry);
+  const region = screen.getByRole("region", { name: "Pharmacy search results" });
+  expect(document.activeElement).toBe(region);
+  await act(async () => pending.resolve(reply({ locations: [] })));
+  expect(document.activeElement).toBe(region);
+  expect(screen.getByRole("status").textContent).toContain("No matching Canadian location");
+});
+
+it("associates location validation errors with the input and clears them on edit", async () => {
+  fetchMock.mockResolvedValueOnce(reply({}, 422));
+  const { input } = setup(); submit(input, "invalid postcode");
+  const error = await screen.findByRole("alert");
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(input.getAttribute("aria-describedby")).toBe(error.id);
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+  fireEvent.change(input, { target: { value: "Toronto" } });
+  expect(input.getAttribute("aria-invalid")).toBe("false");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it.each([429, 502, 503, 504, "network"])("does not mark location input invalid for %s errors", async (error) => {
+  if (error === "network") fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  else fetchMock.mockResolvedValueOnce(reply({}, error));
+  const { input } = setup(); submit(input);
+  await screen.findByRole("alert");
+  expect(input.getAttribute("aria-invalid")).toBe("false");
+  expect(input.getAttribute("aria-describedby")).toBe("pharmacy-search-note");
+});
+
+it("does not attribute search-endpoint validation failures to location text", async () => {
+  fetchMock.mockResolvedValueOnce(reply({ locations: [toronto] })).mockResolvedValueOnce(reply({}, 422));
+  const { input } = setup(); submit(input);
+  expect((await screen.findByRole("alert")).textContent).toContain("Search settings are invalid");
+  expect(input.getAttribute("aria-invalid")).toBe("false");
+});
+
+
+it("keeps placeholder and CTA text contrast at or above 4.5:1", () => {
+  const style = document.createElement("style");
+  style.textContent = readFileSync("src/styles/pharmacies.css", "utf8");
+  document.head.append(style);
+  try {
+    const { input } = setup();
+    const cta = screen.getByRole("link", { name: "Explore CarePath" });
+    const rule = (selector) => [...style.sheet.cssRules].find((entry) => entry.selectorText === selector);
+    const luminance = (colour) => {
+      const probe = document.createElement("span");
+      probe.style.color = colour;
+      const channels = probe.style.color.match(/[0-9.]+/g).slice(0, 3).map(Number);
+      const linear = channels.map((channel) => {
+        const value = channel / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      });
+      return linear.reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+    };
+    const contrast = (foreground, background) => {
+      const values = [luminance(foreground), luminance(background)].sort((a, b) => a - b);
+      return (values[1] + 0.05) / (values[0] + 0.05);
+    };
+    const placeholderStyle = rule(".care-pharmacy-input::placeholder").style;
+    expect(placeholderStyle.opacity).toBe("1");
+    const placeholder = placeholderStyle.color;
+    const formBackground = getComputedStyle(input.closest("form")).backgroundColor;
+    expect(contrast(placeholder, formBackground)).toBeGreaterThanOrEqual(4.5);
+    const ctaStyle = getComputedStyle(cta);
+    expect(contrast(ctaStyle.color, ctaStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    const hoverBackground = rule(".care-pharmacies-cta-button:hover").style.backgroundColor;
+    expect(contrast(ctaStyle.color, hoverBackground)).toBeGreaterThanOrEqual(4.5);
+  } finally {
+    style.remove();
+  }
 });
