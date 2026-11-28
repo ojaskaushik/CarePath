@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import {
@@ -11,6 +11,7 @@ import {
   Store,
 } from "lucide-react";
 
+import { findLocations, findPharmacies } from "../services/pharmacyApi";
 import PharmacySearch from "../components/PharmacySearch";
 import "../styles/pharmacies.css";
 
@@ -19,27 +20,64 @@ const benefits = [
     icon: MapPin,
     title: "Search by Location",
     description:
-      "Enter a city or postal code to try the preview. Live location search is not connected yet.",
+      "Search a Canadian city or full postal code. Choose the right location when several match.",
   },
   {
     icon: Clock3,
     title: "Explore Pharmacy Details",
     description:
-      "We're working toward displaying verified pharmacy addresses, opening hours, and contact information.",
+      "View addresses, contact details, and opening hours when available in OpenStreetMap.",
   },
   {
     icon: Store,
     title: "Discover Local Options",
     description:
-      "Planned: live listings to help you explore nearby pharmacy options.",
+      "Explore up to 20 pharmacy listings within 10 km of your selected location.",
   },
 ];
 
 export default function Pharmacies() {
-  const [searchedLocation, setSearchedLocation] = useState("");
+  const [state, setState] = useState({ status: "initial" });
+  const active = useRef(null);
+  const generation = useRef(0);
 
-  const handleSearch = (location) => {
-    setSearchedLocation(location);
+  useEffect(() => () => {
+    generation.current += 1;
+    active.current?.abort();
+  }, []);
+
+  const cancel = () => {
+    generation.current += 1;
+    active.current?.abort();
+    setState({ status: "initial" });
+  };
+
+  const search = async (query, selected = null) => {
+    active.current?.abort();
+    const controller = new AbortController();
+    active.current = controller;
+    const version = ++generation.current;
+    setState({ status: "loading" });
+    try {
+      let location = selected;
+      if (!location) {
+        const data = await findLocations(query, controller.signal);
+        if (version !== generation.current) return;
+        if (!Array.isArray(data?.locations)) throw new Error("The server returned invalid location results.");
+        if (data.locations.length !== 1) {
+          setState({ status: data.locations.length ? "candidates" : "no-location", query, locations: data.locations });
+          return;
+        }
+        location = data.locations[0];
+      }
+      const data = await findPharmacies(location.id, controller.signal);
+      if (version !== generation.current) return;
+      if (!Array.isArray(data?.pharmacies)) throw new Error("The server returned invalid pharmacy results.");
+      setState({ status: "results", location, pharmacies: data.pharmacies });
+    } catch (error) {
+      if (version !== generation.current || error.name === "AbortError") return;
+      setState({ status: "error", message: error.message, query, selected: error.status === 410 ? null : selected });
+    }
   };
 
   return (
@@ -51,45 +89,71 @@ export default function Pharmacies() {
         <div className="care-pharmacies-hero-container">
           <span className="care-pharmacies-badge">
             <Navigation size={16} />
-            Pharmacy Search Preview
+            Pharmacy Finder
           </span>
 
           <h1 className="care-pharmacies-title">
             Pharmacy Search,
-            <span>Coming Soon.</span>
+            <span>Closer to You.</span>
           </h1>
 
           <p className="care-pharmacies-intro">
-            Try the location-entry preview. Live pharmacy
-            listings, addresses, and opening hours are not available yet.
+            Find Canadian pharmacies using OpenStreetMap listings. Search within
+            10 km of a city or postal-code centre, with up to 20 results.
           </p>
 
-          <PharmacySearch onSearch={handleSearch} />
+          <PharmacySearch onSearch={search} onEdit={cancel} loading={state.status === "loading"} />
 
-          {searchedLocation && (
-            <div
-              role="status"
-              className="care-pharmacies-search-result"
-            >
-              <div className="care-pharmacies-result-content">
-                <div className="care-pharmacies-result-icon">
-                  <MapPin size={23} />
+          <div className="care-pharmacies-search-result" aria-busy={state.status === "loading"}>
+            <p role="status">
+              {state.status === "initial" && "Enter a Canadian city or full postal code to begin. Searches are sent to public OpenStreetMap services; do not enter a home address or personal information."}
+              {state.status === "loading" && "Searching for pharmacies…"}
+              {state.status === "no-location" && "No matching Canadian location found. Check the spelling, add a province, or try a city instead of a postal code."}
+              {state.status === "candidates" && "Several locations match. Choose your location below."}
+              {state.status === "results" && `${state.pharmacies.length} pharmacies found near ${state.location.display_name}.`}
+            </p>
+            {state.status === "candidates" && (
+              <section aria-labelledby="pharmacy-candidates-heading">
+                <h2 id="pharmacy-candidates-heading">Choose a location</h2>
+                <ul className="care-pharmacy-candidates">
+                  {state.locations.map((location) => (
+                    <li key={location.id}>
+                      <button type="button" onClick={() => search(state.query, location)}>{location.display_name}</button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            {state.status === "error" && (
+              <>
+                <p role="alert" className="care-pharmacy-error">{state.message}</p>
+                <button className="care-pharmacy-search-button" type="button" onClick={() => search(state.query, state.selected)}>Try again</button>
+              </>
+            )}
+            {state.status === "results" && (
+              <section aria-labelledby="pharmacy-results-heading">
+                <h2 id="pharmacy-results-heading">Pharmacy results</h2>
+                <p>Approximate straight-line distances from the selected location. Map centres may not be entrances.</p>
+                {!state.pharmacies.length && <p>No pharmacies found within 10 km. Try a nearby city or another postal code.</p>}
+                <div className="care-pharmacy-results-grid">
+                  {state.pharmacies.map((pharmacy) => (
+                    <article className="care-pharmacy-result-card" key={pharmacy.id}>
+                      <h3>{pharmacy.name || "Name unavailable"}</h3>
+                      {pharmacy.address && <p>{pharmacy.address}</p>}
+                      <p>{(pharmacy.distance_m / 1000).toFixed(1)} km away (approximate)</p>
+                      {pharmacy.phone && <p>Phone: {pharmacy.phone}</p>}
+                      {pharmacy.opening_hours && <p>Opening hours (as listed): {pharmacy.opening_hours}</p>}
+                      <a href={pharmacy.directions_url} target="_blank" rel="noopener noreferrer" aria-label={`Directions to ${pharmacy.name || "unnamed pharmacy"} (opens in a new tab)`}>Directions (new tab)</a>
+                    </article>
+                  ))}
                 </div>
-
-                <div>
-                  <h2 className="care-pharmacies-result-title">
-                    Search for {searchedLocation}
-                  </h2>
-
-                  <p className="care-pharmacies-result-description">
-                    Live pharmacy listings are coming soon.
-                    Location search is currently a preview,
-                    so no pharmacy results have been retrieved.
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
+              </section>
+            )}
+          </div>
+          <p className="care-pharmacy-attribution">
+            Data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors (new tab)</a>.
+            Listings and opening hours may be incomplete or outdated. Confirm details with the pharmacy before visiting.
+          </p>
         </div>
       </section>
 

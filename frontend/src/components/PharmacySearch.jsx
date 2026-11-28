@@ -2,12 +2,14 @@ import { useState } from "react";
 import { MapPin, Search, Navigation } from "lucide-react";
 import "../styles/pharmacies.css";
 
-export default function PharmacySearch({ onSearch }) {
+export default function PharmacySearch({ onSearch, onEdit, loading = false }) {
   const [location, setLocation] = useState("");
   const [error, setError] = useState("");
 
   const handleSubmit = (event) => {
     event.preventDefault();
+
+    if (loading) return;
 
     const searchLocation = location.trim();
 
@@ -46,16 +48,20 @@ export default function PharmacySearch({ onSearch }) {
               value={location}
               onChange={(event) => {
                 setLocation(event.target.value);
+                onEdit?.();
                 setError("");
               }}
               placeholder="Enter a city or postal code"
               maxLength={120}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? "pharmacy-input-error" : "pharmacy-search-note"}
               className="care-pharmacy-input"
             />
           </div>
 
           <button
             type="submit"
+            disabled={loading}
             className="care-pharmacy-search-button"
           >
             <Search size={19} />
@@ -65,14 +71,14 @@ export default function PharmacySearch({ onSearch }) {
       </form>
 
       {error && (
-        <p role="alert" className="care-pharmacy-error">
+        <p id="pharmacy-input-error" role="alert" className="care-pharmacy-error">
           {error}
         </p>
       )}
 
-      <p className="care-pharmacy-search-note">
+      <p id="pharmacy-search-note" className="care-pharmacy-search-note">
         <Navigation size={16} />
-        Starting with Canadian pharmacies
+        Canada only. City and province or full postal code.
       </p>
     </div>
   );
