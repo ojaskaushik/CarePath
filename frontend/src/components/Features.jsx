@@ -30,7 +30,9 @@ const features = [
     icon: MapPin,
     title: "Find Nearby Pharmacies",
     description:
-      "Try the search preview. Live pharmacy listings and location details are not available yet.",
+      "Search Canadian cities or postal codes for pharmacy listings, available contact details, and directions.",
+    to: "/pharmacies",
+    actionLabel: "Find Pharmacies",
     color: "bg-orange-50",
     iconColor: "text-orange-600",
   },
@@ -52,8 +54,8 @@ export default function Features() {
 
           <p className="care-features-description">
             Browse the Health Library or try demo chat and saved conversations.
-            Personalized health guidance, medication integration, and live
-            pharmacy discovery are still in development.
+            Find Canadian pharmacies. Personalized health guidance and medication
+            integration are still in development.
           </p>
         </div>
 
