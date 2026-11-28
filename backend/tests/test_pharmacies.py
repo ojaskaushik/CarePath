@@ -352,3 +352,40 @@ def test_generated_postcode_without_osm_reference_is_supported(pilot):
     location_id = response.json()["locations"][0]["id"]
     replies.append(httpx.Response(200, json={"elements": []}))
     assert client.post(f"{BASE}/search", json={"location_id": location_id}).status_code == 200
+
+
+@pytest.mark.parametrize("origin", ["http://localhost:5173", "http://127.0.0.1:5173"])
+def test_rate_limit_header_is_exposed_to_allowed_frontend_origins(pilot, origin):
+    client, _, replies, calls, _ = pilot
+    replies.append(httpx.Response(429, headers={"Retry-After": "120"}))
+    response = client.post(
+        f"{BASE}/locations", json={"query": "Toronto"}, headers={"Origin": origin},
+    )
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "120"
+    assert response.headers["Access-Control-Allow-Origin"] == origin
+    assert response.headers["Access-Control-Allow-Credentials"] == "true"
+    exposed = response.headers["Access-Control-Expose-Headers"].lower().split(", ")
+    assert "retry-after" in exposed
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("query", ["M５V ２T６", "M٥V ٢T٦", "M5V ٢T6", "M５V 2T6"])
+def test_postal_codes_with_unicode_digits_are_rejected_without_provider_calls(pilot, query):
+    client, _, _, calls, _ = pilot
+    assert client.post(f"{BASE}/locations", json={"query": query}).status_code == 422
+    assert calls == []
+
+
+@pytest.mark.parametrize("query,expected", [
+    ("m5v2t6", "M5V 2T6"),
+    ("  K1A 0B1  ", "K1A 0B1"),
+    ("k0l1c0", "K0L 1C0"),
+])
+def test_valid_ascii_postal_codes_still_normalize_and_geocode(pilot, query, expected):
+    client, _, replies, calls, _ = pilot
+    replies.append(httpx.Response(200, json=[geocode(postcode=expected)]))
+    response = client.post(f"{BASE}/locations", json={"query": query})
+    assert response.status_code == 200
+    assert len(response.json()["locations"]) == 1
+    assert calls[0].url.params["postalcode"] == expected
